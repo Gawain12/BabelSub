@@ -18,7 +18,6 @@ import (
 	"github.com/Gawain12/BabelSub/pkg/lang"
 	"github.com/Gawain12/BabelSub/pkg/media"
 	"github.com/Gawain12/BabelSub/pkg/pipeline"
-	"github.com/Gawain12/BabelSub/pkg/syncer"
 )
 
 func handleCLI() {
@@ -211,7 +210,7 @@ func cmdFetch() {
 	pickAll := strings.EqualFold(strings.TrimSpace(*pick), "all")
 
 	cfg, _ := config.LoadConfig()
-	p := downloader.NewProviderWithConfig(cfg.Providers)
+	p := downloader.NewProvider(cfg.Providers)
 	fmt.Printf("[*] 正在检索: %s (字幕源: %s)\n", *query, strings.Join(p.Enabled(), ", "))
 	sources, errs := p.SearchMovie(*query, *langFlag, ids)
 	for _, name := range p.Enabled() {
@@ -411,22 +410,13 @@ func cmdMerge() {
 		os.Exit(1)
 	}
 
-	p := downloader.NewProviderWithConfig(cfg.Providers)
-	env := pipeline.Env{
-		Tools:    media.NewTools(cfg.FFmpegBin, cfg.FFprobeBin),
-		Syncer:   syncer.NewSyncer(cfg.FFsubsyncBin),
-		Style:    &cfg.Styling,
-		Download: p.Fetch,
-		Log:      func(f string, a ...any) { fmt.Printf("      "+f+"\n", a...) },
-		Step:     func(i, n int, t string) { fmt.Printf("[%d/%d] %s...\n", i, n, t) },
-	}
+	var adp adapter.MediaServerAdapter
+	var items []adapter.MediaItem
 	if item != nil {
-		if _, adp := mustLoadServer(); adp != nil {
-			if tx, ok := adp.(adapter.TrackExtractor); ok {
-				env.ServerTrack = tx.ExtractTrack
-			}
-		}
+		_, adp = mustLoadServer()
+		items = []adapter.MediaItem{*item}
 	}
+	env := cliEnv(cfg, adp, items)
 	work, _ := os.MkdirTemp("", "babelsub-merge-")
 
 	// Ctrl+C / kill cancels the context so ffmpeg / ffsubsync children stop too.

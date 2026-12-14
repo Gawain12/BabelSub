@@ -60,9 +60,6 @@ func containsAny(s string, subs []string) bool {
 	return false
 }
 
-// bestSubtitle returns the index of the best candidate name, or -1.
-func bestSubtitle(names []string) int { return bestSubtitleFor(names, "") }
-
 // langTags are file-name fragments naming a subtitle's language.
 var langTags = map[string][]string{
 	"en": {"eng", "english", "英文", "英语", ".en."},

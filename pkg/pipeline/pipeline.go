@@ -180,7 +180,7 @@ func RunStats(ctx context.Context, env Env, req Request, workDir string) (string
 	if err := os.MkdirAll(filepath.Dir(req.OutPath), 0755); err != nil {
 		return "", none, err
 	}
-	stats, err := ass.GenerateBilingualASSStats(prim, sec, req.OutPath, env.Style)
+	stats, err := ass.GenerateBilingualASS(prim, sec, req.OutPath, env.Style)
 	if err != nil {
 		return "", none, err
 	}
@@ -298,14 +298,19 @@ func normalize(ctx context.Context, env Env, in, out string) (string, error) {
 
 // OutputName returns "<video base>.<native>-<target>.ass" next to the video.
 func OutputName(videoPath, native, target string) string {
+	return strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + Suffix(native, target)
+}
+
+// Suffix is the part OutputName appends to the video's base name, e.g.
+// ".zh-ja.ass", or ".zh.bilingual.ass" when the target language is unknown.
+func Suffix(native, target string) string {
 	if native == "" {
 		native = "zh"
 	}
-	base := strings.TrimSuffix(videoPath, filepath.Ext(videoPath))
 	if target == "" {
-		return base + "." + native + ".bilingual.ass"
+		return "." + native + ".bilingual.ass"
 	}
-	return fmt.Sprintf("%s.%s-%s.ass", base, native, target)
+	return "." + native + "-" + target + ".ass"
 }
 
 // redactErr hides signed query strings inside an error message.

@@ -42,14 +42,19 @@ type MediaServerAdapter interface {
 - 公开搜索 HTML 页面解析；
 - 开放的公共 REST API（如 ASSRT、OpenSubtitles REST 等）。
 
-现有字幕源：ASSRT（`assrt.go`，中文字幕组字幕，需免费 token）、OpenSubtitles（`opensubtitles.go`，原语字幕，需 API key）、SubtitleCat（免 Key，多为机翻）。`Provider.Search` 并发检索所有已启用且配置了 key 的字幕源并合并结果（每条带 `provider` 字段）；`Provider.Fetch` 负责下载。需要临时下载链接的站点返回 `assrt://<id>`、`opensubtitles://<file_id>` 这类伪 URL，在 `Fetch` 时才换取真实链接，因此 Web 任务里的 `url` 来源可以直接保存它们。zip 压缩包会自动解出最合适的 srt / ass（优先简体中文单语）；rar / 7z 不支持，ASSRT 通过 `filelist` 中的单文件链接绕开。新增字幕源只需实现检索与（可选的）伪 URL 解析，并在 `Enabled` / `Search` / `Fetch` 中登记。
+现有字幕源：ASSRT（`assrt.go`，中文字幕组字幕，需免费 token）、OpenSubtitles（`opensubtitles.go`，原语字幕，需 API key）、SubtitleCat（免 Key，多为机翻）、SubHD（`subhd.go`，仅检索，下载需在网页上完成验证）。`Provider.Search` 并发检索所有已启用且配置了 key 的字幕源并合并结果（每条带 `provider` 字段）；`Provider.Fetch` 负责下载。需要临时下载链接的站点返回 `assrt://<id>`、`opensubtitles://<file_id>` 这类伪 URL，在 `Fetch` 时才换取真实链接，因此 Web 任务里的 `url` 来源可以直接保存它们。zip 压缩包会自动解出最合适的 srt / ass（优先简体中文单语）；rar / 7z 不支持，ASSRT 通过 `filelist` 中的单文件链接绕开。新增字幕源只需实现检索与（可选的）伪 URL 解析，并在 `Enabled` / `Search` / `Fetch` 中登记。
 
 ### 2.3 本地 / 直链媒体 (`pkg/media`) 与制作流水线 (`pkg/pipeline`)
 - `pkg/media` 以子进程调用 ffprobe / ffmpeg：`Probe` 读取容器头（对 HTTP 直链只发 range 请求），`ExtractSubtitle` 提取内嵌文本字幕轨（需读完整个文件），`ConvertToSRT` 统一转为 UTF-8 SRT（自动识别 GBK）。`ListDir` / `Sidecars` 只读取单层目录，不递归。
 - `pkg/pipeline` 把「原语字幕 + 中文字幕」两个来源（文件 / 内嵌轨 / URL / 媒体服务器字幕轨）解析为 SRT → ffsubsync 对轴（以原语字幕或视频音轨为基准，或跳过）→ 生成 ASS。CLI `merge` 与 Web 任务共用这一流程；`JobManager` 串行执行 Web 任务。
 - 媒体服务器路径通过 `config.MapPath` 映射到本机路径后才会被读写。
+- CLI 与 Web 的流水线环境都由 `cmd/babelsub/env.go` 的 `baseEnv` 构造，各自只补充媒体服务器相关的回调。
 
-### 2.4 音频切片兜底对轴 (Audio Fallback)
+### 2.4 原语判定 (`pkg/lang`) 与一键制作 (`pkg/auto`)
+- `pkg/lang`：`Infer` 按原名文字 / 出品国推断原语；`wikidata.go` 用 TMDB / IMDb ID 查 Wikidata 记载的原始语言（批量预取，缓存在用户缓存目录）；`Reconcile` 在多语种影片中按出品国、原名文字取舍。媒体库列表、语种筛选、CLI 与 Web 一键制作都走这一套判定。`detect.go` 按停用词识别字幕正文的实际语言。
+- `pkg/auto`：收集候选（内嵌文本轨、OpenSubtitles、ASSRT、SubtitleCat 英文）→ 校验（语言、简繁、SDH 比例、时长、时间码损坏）→ 以内嵌轨为基准用 ffsubsync 对齐下载字幕 → 逐组合成，只有配对率 ≥ 90% 且起点吻合 ≥ 50% 才输出，否则返回原因与手动下载链接。`memo.go` 记住服务端提取超时的字幕轨（7 天）。CLI `auto` 与 Web「一键自动制作」共用 `auto.Run`。
+
+### 2.5 音频切片兜底对轴 (Audio Fallback)
 若某一电影在互联网上完全无法找到原语种字幕，可通过 `ffmpeg` 切取原片前 10~15 分钟的极轻量音频流（16kHz 单声道 mp3，仅需约 2~3MB 数据传输），传入 `ffsubsync` 的参考源参数：
 ```bash
 ffmpeg -ss 120 -t 600 -i <StreamURL> -ac 1 -ar 16000 -b:a 32k /tmp/ref_audio.mp3

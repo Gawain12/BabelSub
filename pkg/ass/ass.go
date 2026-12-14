@@ -160,13 +160,9 @@ func (s Stats) PairRate() float64 {
 	return float64(s.Paired) / float64(s.Paired+unpaired)
 }
 
-func GenerateBilingualASS(primarySRT, secondarySRT, outPath string, style *config.StyleConfig) error {
-	_, err := GenerateBilingualASSStats(primarySRT, secondarySRT, outPath, style)
-	return err
-}
-
-// GenerateBilingualASSStats is GenerateBilingualASS that also reports pairing stats.
-func GenerateBilingualASSStats(primarySRT, secondarySRT, outPath string, style *config.StyleConfig) (Stats, error) {
+// GenerateBilingualASS merges two SRT files into one ASS and reports how
+// well their lines paired up.
+func GenerateBilingualASS(primarySRT, secondarySRT, outPath string, style *config.StyleConfig) (Stats, error) {
 	var st Stats
 	err := generate(primarySRT, secondarySRT, outPath, style, &st)
 	return st, err

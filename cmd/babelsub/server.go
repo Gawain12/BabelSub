@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/Gawain12/BabelSub/pkg/auto"
 	"io"
 	"mime"
 	"net/http"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Gawain12/BabelSub/pkg/auto"
 
 	"github.com/Gawain12/BabelSub/pkg/adapter"
 	"github.com/Gawain12/BabelSub/pkg/config"
@@ -421,7 +422,7 @@ func (s *Server) handleFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l := r.URL.Query().Get("lang")
-	p := downloader.NewProviderWithConfig(s.config().Providers)
+	p := downloader.NewProvider(s.config().Providers)
 	var ids downloader.MovieIDs
 	if id := r.URL.Query().Get("item"); id != "" {
 		if it, ok := s.lookupItem(id); ok {
@@ -467,7 +468,7 @@ func (s *Server) handleFetchDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(dir)
-	p := downloader.NewProviderWithConfig(s.config().Providers)
+	p := downloader.NewProvider(s.config().Providers)
 	out, err := p.Fetch(u, filepath.Join(dir, "subtitle"))
 	if err != nil {
 		writeErr(w, 502, "下载失败: %v", err)
@@ -644,43 +645,40 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req := pipeline.Request{Primary: in.Primary, Secondary: in.Secondary, SyncMode: in.SyncMode, VideoPath: in.VideoPath}
+	checked := false // itemOutput already refused an existing file
 
 	switch in.Output.Mode {
 	case "download":
 		// Name the file after the video so it is recognised as soon as it is
 		// dropped next to it on the server.
-		name := sanitize(in.Title) + suffix(s.config().Language.NativeSub, in.Lang)
-		if in.ItemID != "" {
-			if it, ok := s.lookupItem(in.ItemID); ok && it.Path != "" {
-				cfg := s.config()
-				name = filepath.Base(pipeline.OutputName(filepath.Base(it.Path), cfg.Language.NativeSub, lang.Normalize(in.Lang)))
-			}
+		if it, ok := s.lookupItem(in.ItemID); ok && it.Path != "" {
+			req.OutPath, _ = s.itemOutput(w, it, lang.Normalize(in.Lang), "download", false)
+		} else {
+			name := sanitize(in.Title) + pipeline.Suffix(s.config().Language.NativeSub, lang.Normalize(in.Lang))
+			req.OutPath = s.downloadPath(name)
 		}
-		req.OutPath = filepath.Join(s.workDir, "outputs", fmt.Sprintf("%d", time.Now().UnixNano()), name)
 	case "custom":
 		req.OutPath = in.Output.Path
 	default:
-		if in.ItemID != "" {
-			it, ok := s.lookupItem(in.ItemID)
-			if !ok {
-				writeErr(w, 404, "条目不在缓存中")
-				return
-			}
-			li := s.resolveLocal(it)
-			if !li.CanWrite {
-				writeErr(w, 400, "影片目录在本机不可访问，请先在设置中配置路径映射，或选择「仅生成下载」")
-				return
-			}
-			req.OutPath = li.OutputPath
-		} else {
+		if in.ItemID == "" {
 			req.OutPath = in.Output.Path
+			break
 		}
+		it, ok := s.lookupItem(in.ItemID)
+		if !ok {
+			writeErr(w, 404, "条目不在缓存中")
+			return
+		}
+		if req.OutPath, ok = s.itemOutput(w, it, lang.Normalize(it.TargetAudio), in.Output.Mode, in.Overwrite); !ok {
+			return
+		}
+		checked = true
 	}
 	if req.OutPath == "" {
 		writeErr(w, 400, "缺少输出路径")
 		return
 	}
-	if in.Output.Mode != "download" && fileExists(req.OutPath) && !in.Overwrite {
+	if !checked && in.Output.Mode != "download" && fileExists(req.OutPath) && !in.Overwrite {
 		writeJSON(w, 409, map[string]any{"error": "目标文件已存在: " + req.OutPath, "exists": req.OutPath})
 		return
 	}
@@ -734,21 +732,9 @@ func (s *Server) handleAuto(w http.ResponseWriter, r *http.Request) {
 		explicit = l
 	}
 	native, _ := auto.ResolveNative(r.Context(), it, explicit, nil)
-	var out string
-	if in.Output.Mode == "download" {
-		name := filepath.Base(pipeline.OutputName(filepath.Base(it.Path), cfg.Language.NativeSub, native))
-		out = filepath.Join(s.workDir, "outputs", fmt.Sprintf("%d", time.Now().UnixNano()), name)
-	} else {
-		li := s.resolveLocal(it)
-		if !li.CanWrite {
-			writeErr(w, 400, "影片目录在本机不可访问，请先在设置中配置路径映射，或选择「仅生成下载」")
-			return
-		}
-		out = pipeline.OutputName(li.LocalPath, cfg.Language.NativeSub, native)
-		if fileExists(out) && !in.Overwrite {
-			writeJSON(w, 409, map[string]any{"error": "目标文件已存在: " + out, "exists": out})
-			return
-		}
+	out, ok := s.itemOutput(w, it, native, in.Output.Mode, in.Overwrite)
+	if !ok {
+		return
 	}
 	title := it.Name
 	if it.OriginalTitle != "" && it.OriginalTitle != it.Name {
@@ -758,7 +744,7 @@ func (s *Server) handleAuto(w http.ResponseWriter, r *http.Request) {
 	if in.Refresh && in.Output.Mode != "download" {
 		refreshID = it.ID
 	}
-	search := downloader.NewProviderWithConfig(cfg.Providers)
+	search := downloader.NewProvider(cfg.Providers)
 	var job *pipeline.Job
 	job, err := s.jobs.SubmitFunc(title, refreshID, func(ctx context.Context, env pipeline.Env, workDir string) (string, error) {
 		rep := auto.Run(ctx, env, it, auto.Options{Native: native, OutPath: out, Search: search}, workDir)
@@ -778,14 +764,30 @@ func (s *Server) handleAuto(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, job)
 }
 
-func suffix(native, target string) string {
-	if native == "" {
-		native = "zh"
+// downloadPath is a fresh temporary output file the browser downloads later.
+func (s *Server) downloadPath(name string) string {
+	return filepath.Join(s.workDir, "outputs", fmt.Sprintf("%d", time.Now().UnixNano()), name)
+}
+
+// itemOutput picks where a library item's subtitle for language target goes:
+// a temporary file in "download" mode, otherwise beside the video. On failure
+// it has already written the HTTP error and returns false.
+func (s *Server) itemOutput(w http.ResponseWriter, it adapter.MediaItem, target, mode string, overwrite bool) (string, bool) {
+	native := s.config().Language.NativeSub
+	if mode == "download" {
+		return s.downloadPath(filepath.Base(pipeline.OutputName(filepath.Base(it.Path), native, target))), true
 	}
-	if target == "" {
-		return "." + native + ".bilingual.ass"
+	li := s.resolveLocal(it)
+	if !li.CanWrite {
+		writeErr(w, 400, "影片目录在本机不可访问，请先在设置中配置路径映射，或选择「仅生成下载」")
+		return "", false
 	}
-	return "." + native + "-" + lang.Normalize(target) + ".ass"
+	out := pipeline.OutputName(li.LocalPath, native, target)
+	if fileExists(out) && !overwrite {
+		writeJSON(w, 409, map[string]any{"error": "目标文件已存在: " + out, "exists": out})
+		return "", false
+	}
+	return out, true
 }
 
 func sanitize(name string) string {
@@ -801,42 +803,30 @@ func sanitize(name string) string {
 }
 
 func (s *Server) pipelineEnv() pipeline.Env {
-	cfg := s.config()
-	style := cfg.Styling
-	p := downloader.NewProviderWithConfig(cfg.Providers)
-	return pipeline.Env{
-		Tools:    media.NewTools(cfg.FFmpegBin, cfg.FFprobeBin),
-		Syncer:   syncer.NewSyncer(cfg.FFsubsyncBin),
-		Style:    &style,
-		Download: p.Fetch,
-		ServerFetch: func(itemID string, idx int) ([]byte, error) {
-			adp, err := s.adapter()
-			if err != nil {
-				return nil, err
-			}
-			it, ok := s.lookupItem(itemID)
-			if !ok {
-				return nil, fmt.Errorf("条目 %s 不在缓存中", itemID)
-			}
-			for _, st := range it.Streams {
-				if st.Index == idx && st.Type == "Subtitle" {
-					return adp.FetchSubtitle(it, st)
-				}
-			}
-			return nil, fmt.Errorf("条目中没有字幕轨 #%d", idx)
-		},
-		ServerTrack: func(ctx context.Context, itemID string, track int) ([]byte, error) {
-			adp, err := s.adapter()
-			if err != nil {
-				return nil, err
-			}
-			tx, ok := adp.(adapter.TrackExtractor)
-			if !ok {
-				return nil, fmt.Errorf("该媒体服务器不支持服务端提取")
-			}
-			return tx.ExtractTrack(ctx, itemID, track)
-		},
+	env := baseEnv(s.config())
+	env.ServerFetch = func(itemID string, idx int) ([]byte, error) {
+		adp, err := s.adapter()
+		if err != nil {
+			return nil, err
+		}
+		it, ok := s.lookupItem(itemID)
+		if !ok {
+			return nil, fmt.Errorf("条目 %s 不在缓存中", itemID)
+		}
+		return fetchStream(adp, it, idx)
 	}
+	env.ServerTrack = func(ctx context.Context, itemID string, track int) ([]byte, error) {
+		adp, err := s.adapter()
+		if err != nil {
+			return nil, err
+		}
+		tx, ok := adp.(adapter.TrackExtractor)
+		if !ok {
+			return nil, fmt.Errorf("该媒体服务器不支持服务端提取")
+		}
+		return tx.ExtractTrack(ctx, itemID, track)
+	}
+	return env
 }
 
 func (s *Server) afterJob(job *pipeline.Job) {

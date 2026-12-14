@@ -15,7 +15,7 @@ func TestBilingualInputsAreSplit(t *testing.T) {
 	// The Chinese source is itself a zh/fr bilingual file.
 	os.WriteFile(prim, []byte("1\n00:00:01,000 --> 00:00:03,000\nVous prenez le RER E.\n\n2\n00:00:04,000 --> 00:00:06,000\n日本語のセリフです\n"), 0o644)
 	os.WriteFile(sec, []byte("1\n00:00:01,000 --> 00:00:03,000\n你得先坐E号线\nVous prenez le RER E.\n\n2\n00:00:04,000 --> 00:00:06,000\n只有中文\n"), 0o644)
-	if err := GenerateBilingualASS(prim, sec, out, nil); err != nil {
+	if _, err := GenerateBilingualASS(prim, sec, out, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(out)
@@ -54,7 +54,7 @@ func TestHalfOverlapNotDuplicated(t *testing.T) {
 	prim := writeSRT(t, dir, "p.srt", "1\n00:00:01,000 --> 00:00:03,000\nJe veux un enfant.\n\n2\n00:00:02,500 --> 00:00:05,500\nPourquoi ?\n\n")
 	sec := writeSRT(t, dir, "s.srt", "1\n00:00:01,100 --> 00:00:03,300\n我想要个孩子\n\n2\n00:00:03,400 --> 00:00:05,500\n为什么？\n\n")
 	out := dir + "/o.ass"
-	if _, err := GenerateBilingualASSStats(prim, sec, out, nil); err != nil {
+	if _, err := GenerateBilingualASS(prim, sec, out, nil); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(out)

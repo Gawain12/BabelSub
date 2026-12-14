@@ -8,15 +8,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/Gawain12/BabelSub/pkg/adapter"
 	"github.com/Gawain12/BabelSub/pkg/auto"
 	"github.com/Gawain12/BabelSub/pkg/config"
 	"github.com/Gawain12/BabelSub/pkg/downloader"
-	"github.com/Gawain12/BabelSub/pkg/media"
 	"github.com/Gawain12/BabelSub/pkg/pipeline"
-	"github.com/Gawain12/BabelSub/pkg/syncer"
 )
 
 // cmdAuto makes bilingual subtitles for library items without choosing
@@ -47,7 +46,7 @@ func cmdAuto() {
 		os.Exit(1)
 	}
 	env := cliEnv(cfg, adp, items)
-	search := downloader.NewProviderWithConfig(cfg.Providers)
+	search := downloader.NewProvider(cfg.Providers)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -105,7 +104,7 @@ func reorderFlags(args []string) []string {
 		a := args[i]
 		if len(a) > 1 && a[0] == '-' {
 			flags = append(flags, a)
-			if !containsEq(a) && i+1 < len(args) && !isBoolFlag(a) {
+			if !strings.Contains(a, "=") && i+1 < len(args) && !isBoolFlag(a) {
 				flags = append(flags, args[i+1])
 				i++
 			}
@@ -114,15 +113,6 @@ func reorderFlags(args []string) []string {
 		rest = append(rest, a)
 	}
 	return append(flags, rest...)
-}
-
-func containsEq(s string) bool {
-	for _, r := range s {
-		if r == '=' {
-			return true
-		}
-	}
-	return false
 }
 
 func isBoolFlag(a string) bool { return a == "--force" || a == "-force" }
@@ -136,35 +126,6 @@ func autoOutPath(cfg *config.Config, it adapter.MediaItem, native, outDir string
 		return pipeline.OutputName(li.LocalPath, cfg.Language.NativeSub, native)
 	}
 	return name
-}
-
-func cliEnv(cfg *config.Config, adp adapter.MediaServerAdapter, items []adapter.MediaItem) pipeline.Env {
-	p := downloader.NewProviderWithConfig(cfg.Providers)
-	env := pipeline.Env{
-		Tools:    media.NewTools(cfg.FFmpegBin, cfg.FFprobeBin),
-		Syncer:   syncer.NewSyncer(cfg.FFsubsyncBin),
-		Style:    &cfg.Styling,
-		Download: p.Fetch,
-		Log:      func(f string, a ...any) { fmt.Printf("      "+f+"\n", a...) },
-		Step:     func(i, n int, t string) { fmt.Printf("[%d/%d] %s...\n", i, n, t) },
-	}
-	if tx, ok := adp.(adapter.TrackExtractor); ok {
-		env.ServerTrack = tx.ExtractTrack
-	}
-	env.ServerFetch = func(itemID string, idx int) ([]byte, error) {
-		for _, it := range items {
-			if it.ID != itemID {
-				continue
-			}
-			for _, st := range it.Streams {
-				if st.Index == idx && st.Type == "Subtitle" {
-					return adp.FetchSubtitle(it, st)
-				}
-			}
-		}
-		return nil, fmt.Errorf("条目 %s 中没有字幕轨 #%d", itemID, idx)
-	}
-	return env
 }
 
 func appendReport(path string, rep *auto.Report) {

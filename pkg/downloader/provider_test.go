@@ -39,10 +39,10 @@ func TestBestSubtitle(t *testing.T) {
 		"Swing.Girls.chs.srt",
 		"__MACOSX/._Swing.Girls.chs.srt",
 	}
-	if got := names[bestSubtitle(names)]; got != "Swing.Girls.chs.srt" {
+	if got := names[bestSubtitleFor(names, "")]; got != "Swing.Girls.chs.srt" {
 		t.Fatalf("best = %s", got)
 	}
-	if bestSubtitle([]string{"a.txt", "b.nfo"}) != -1 {
+	if bestSubtitleFor([]string{"a.txt", "b.nfo"}, "") != -1 {
 		t.Fatal("expected no subtitle")
 	}
 }
@@ -81,7 +81,7 @@ func TestASSRT(t *testing.T) {
 	assrtBase = srv.URL + "/v1"
 	defer func() { assrtBase = old }()
 
-	p := NewProviderWithConfig(config.ProviderConfig{EnableASSRT: true, ASSRTToken: "tok"})
+	p := NewProvider(config.ProviderConfig{EnableASSRT: true, ASSRTToken: "tok"})
 	res, errs := p.Search("Swing Girls", "")
 	if len(errs) > 0 {
 		t.Fatal(errs)
@@ -105,7 +105,7 @@ func TestASSRT(t *testing.T) {
 		}
 	}
 
-	bad := NewProviderWithConfig(config.ProviderConfig{EnableASSRT: true, ASSRTToken: "nope"})
+	bad := NewProvider(config.ProviderConfig{EnableASSRT: true, ASSRTToken: "nope"})
 	if _, errs := bad.Search("Swing Girls", ""); !strings.Contains(errs[ASSRT], "invalid token") {
 		t.Fatalf("expected token error, got %v", errs)
 	}
@@ -149,7 +149,7 @@ func TestOpenSubtitles(t *testing.T) {
 	openSubtitlesBase = srv.URL + "/api/v1"
 	defer func() { openSubtitlesBase = old }()
 
-	p := NewProviderWithConfig(config.ProviderConfig{EnableOpenSubtitles: true, OpenSubtitlesKey: "key"})
+	p := NewProvider(config.ProviderConfig{EnableOpenSubtitles: true, OpenSubtitlesKey: "key"})
 	res, errs := p.Search("Swing Girls", "ja")
 	if len(errs) > 0 {
 		t.Fatal(errs)
@@ -165,14 +165,14 @@ func TestOpenSubtitles(t *testing.T) {
 		t.Fatalf("out = %s", out)
 	}
 
-	bad := NewProviderWithConfig(config.ProviderConfig{EnableOpenSubtitles: true, OpenSubtitlesKey: "wrong"})
+	bad := NewProvider(config.ProviderConfig{EnableOpenSubtitles: true, OpenSubtitlesKey: "wrong"})
 	if _, errs := bad.Search("Swing Girls", "ja"); !strings.Contains(errs[OpenSubtitles], "cannot consume") {
 		t.Fatalf("expected key error, got %v", errs)
 	}
 }
 
 func TestEnabledNeedsKeys(t *testing.T) {
-	p := NewProviderWithConfig(config.ProviderConfig{EnableSubtitleCat: true, EnableASSRT: true, EnableOpenSubtitles: true})
+	p := NewProvider(config.ProviderConfig{EnableSubtitleCat: true, EnableASSRT: true, EnableOpenSubtitles: true})
 	if got := strings.Join(p.Enabled(), ","); got != SubtitleCat {
 		t.Fatalf("enabled = %s", got)
 	}

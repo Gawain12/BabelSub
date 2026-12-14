@@ -217,7 +217,7 @@ func Run(ctx context.Context, env pipeline.Env, it adapter.MediaItem, opt Option
 				synced := filepath.Join(workDir, fmt.Sprintf("c%d.anchored.srt", id(c)))
 				if err := env.Syncer.SyncWithContext(ctx, a.file, c.file, synced, func(string) {}); err != nil {
 					c.bad = "对齐到视频失败: " + firstLine(err.Error())
-				} else if st, err := ass.GenerateBilingualASSStats(synced, a.file, synced+".check.ass", env.Style); err != nil {
+				} else if st, err := ass.GenerateBilingualASS(synced, a.file, synced+".check.ass", env.Style); err != nil {
 					c.bad = "核对失败: " + firstLine(err.Error())
 				} else if r := st.PairRate(); logf("    与时间基准: 配对率 %.0f%%，起点吻合 %.0f%%", r*100, st.StartMatch()*100) && (r < opt.MinPairRate-0.05 || st.StartMatch() < minAnchorStart) {
 					c.bad = fmt.Sprintf("和视频内字幕对不上（配对 %.0f%%，起点吻合 %.0f%%），版本不同或不是这部片", r*100, st.StartMatch()*100)
@@ -935,6 +935,9 @@ func ResolveNative(ctx context.Context, it adapter.MediaItem, explicit string, l
 	guess := lang.Normalize(it.TargetAudio)
 	if it.MatchedBy == "audio" && guess != "" {
 		return guess, "audio"
+	}
+	if strings.Contains(it.MatchedBy, "wikidata") && guess != "" {
+		return guess, it.MatchedBy // the library listing already checked it
 	}
 	langs, err := lang.OriginalLanguages(ctx, it.TMDB, it.IMDB)
 	switch {

@@ -47,12 +47,8 @@ type Provider struct {
 	cfg    config.ProviderConfig
 }
 
-// NewProvider returns a provider with only SubtitleCat enabled (no keys needed).
-func NewProvider() *Provider {
-	return NewProviderWithConfig(config.ProviderConfig{EnableSubtitleCat: true})
-}
-
-func NewProviderWithConfig(cfg config.ProviderConfig) *Provider {
+// NewProvider returns a provider searching the sources enabled in cfg.
+func NewProvider(cfg config.ProviderConfig) *Provider {
 	return &Provider{
 		client: &http.Client{Timeout: 30 * time.Second},
 		cfg:    cfg,
