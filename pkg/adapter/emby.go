@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -59,17 +60,18 @@ type embyItemsResponse struct {
 }
 
 type embyRawItem struct {
-	ID                  string          `json:"Id"`
-	Name                string          `json:"Name"`
-	OriginalTitle       string          `json:"OriginalTitle"`
-	ProductionYear      int             `json:"ProductionYear"`
-	Path                string          `json:"Path"`
-	Container           string          `json:"Container"`
-	DateCreated         string          `json:"DateCreated"`
-	RunTimeTicks        int64           `json:"RunTimeTicks"`
-	ProductionLocations []string        `json:"ProductionLocations"`
-	MediaStreams        []embyRawStream `json:"MediaStreams"`
-	ImageTags           map[string]any  `json:"ImageTags"`
+	ID                  string            `json:"Id"`
+	Name                string            `json:"Name"`
+	OriginalTitle       string            `json:"OriginalTitle"`
+	ProductionYear      int               `json:"ProductionYear"`
+	Path                string            `json:"Path"`
+	Container           string            `json:"Container"`
+	DateCreated         string            `json:"DateCreated"`
+	RunTimeTicks        int64             `json:"RunTimeTicks"`
+	ProductionLocations []string          `json:"ProductionLocations"`
+	ProviderIds         map[string]string `json:"ProviderIds"`
+	MediaStreams        []embyRawStream   `json:"MediaStreams"`
+	ImageTags           map[string]any    `json:"ImageTags"`
 	MediaSources        []struct {
 		ID           string          `json:"Id"`
 		Path         string          `json:"Path"`
@@ -103,7 +105,7 @@ func (e *EmbyAdapter) get(path string, q url.Values) (*http.Response, error) {
 }
 
 func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaItem, error) {
-	var results []MediaItem
+	var pending []pendingItem
 	startIndex := 0
 	limit := 300
 
@@ -111,7 +113,7 @@ func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 		q := url.Values{}
 		q.Set("IncludeItemTypes", "Movie")
 		q.Set("Recursive", "true")
-		q.Set("Fields", "MediaSources,MediaStreams,Path,OriginalTitle,ProductionYear,ProductionLocations,DateCreated")
+		q.Set("Fields", "MediaSources,MediaStreams,Path,OriginalTitle,ProductionYear,ProductionLocations,DateCreated,ProviderIds")
 		q.Set("StartIndex", fmt.Sprint(startIndex))
 		q.Set("Limit", fmt.Sprint(limit))
 		resp, err := e.get("/Items", q)
@@ -148,6 +150,8 @@ func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 				RuntimeSec:    int(item.RunTimeTicks / 10_000_000),
 				Container:     item.Container,
 				HasPoster:     item.ImageTags["Primary"] != nil,
+				TMDB:          providerID(item.ProviderIds, "Tmdb"),
+				IMDB:          providerID(item.ProviderIds, "Imdb"),
 			}
 			rawStreams := item.MediaStreams
 			if len(item.MediaSources) > 0 {
@@ -164,7 +168,7 @@ func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 				}
 			}
 
-			hasAudioMatch := false
+			hasAudioMatch, hasAudioLang, firstAudio := false, false, ""
 			for _, s := range rawStreams {
 				mi.Streams = append(mi.Streams, MediaStream{
 					Index:        s.Index,
@@ -175,9 +179,15 @@ func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 					IsExternal:   s.IsExternal,
 					Path:         s.Path,
 				})
-				if s.Type == "Audio" && lang.Matches(s.Language, targetAudioLang) && !hasAudioMatch {
-					hasAudioMatch = true
-					mi.TargetAudio = s.Language
+				if s.Type == "Audio" && knownLang(s.Language) {
+					hasAudioLang = true
+					if firstAudio == "" {
+						firstAudio = s.Language
+					}
+					if lang.Matches(s.Language, targetAudioLang) && !hasAudioMatch {
+						hasAudioMatch = true
+						mi.TargetAudio = s.Language
+					}
 				}
 				if s.Type == "Subtitle" && (lang.IsBilingualName(s.DisplayTitle, nativeLang, targetAudioLang) ||
 					lang.IsBilingualName(filepathBase(s.Path), nativeLang, targetAudioLang)) {
@@ -185,20 +195,7 @@ func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 				}
 			}
 
-			if targetAudioLang != "" {
-				switch {
-				case hasAudioMatch:
-					mi.MatchedBy = "audio"
-				// Unprobed items (e.g. .strm) carry no streams: fall back to production country.
-				case lang.MatchesCountry(targetAudioLang, item.ProductionLocations):
-					mi.MatchedBy = "country"
-					mi.TargetAudio = lang.Normalize(targetAudioLang)
-				default:
-					continue
-				}
-			}
-
-			results = append(results, mi)
+			pending = append(pending, pendingItem{mi, hasAudioMatch, hasAudioLang, firstAudio})
 		}
 
 		startIndex += limit
@@ -207,7 +204,7 @@ func (e *EmbyAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 		}
 	}
 
-	return results, nil
+	return finishItems(context.Background(), pending, targetAudioLang), nil
 }
 
 func filepathBase(p string) string {
@@ -261,4 +258,85 @@ func (e *EmbyAdapter) RefreshItem(itemID string) error {
 		return fmt.Errorf("refresh returned status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// providerID reads an external ID case-insensitively (Emby uses "Imdb",
+// metadata plugins sometimes write "IMDB").
+func providerID(ids map[string]string, key string) string {
+	for k, v := range ids {
+		if strings.EqualFold(k, key) {
+			return v
+		}
+	}
+	return ""
+}
+
+// ExtractTrack asks Emby/Jellyfin to extract an embedded text subtitle stream
+// as SRT. PlaybackInfo makes the server probe the item (needed for .strm),
+// then the subtitle endpoint extracts it server-side. Large files can take
+// minutes, so no client timeout applies beyond ctx.
+func (e *EmbyAdapter) ExtractTrack(ctx context.Context, itemID string, index int) ([]byte, error) {
+	infoURL := fmt.Sprintf("%s/%s/Items/%s/PlaybackInfo", e.Host, e.prefix, url.PathEscape(itemID))
+	req, err := http.NewRequestWithContext(ctx, "POST", infoURL, strings.NewReader("{}"))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Emby-Token", e.APIKey)
+	req.Header.Set("Content-Type", "application/json")
+	probeClient := &http.Client{Timeout: 2 * time.Minute}
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("PlaybackInfo 返回 %d", resp.StatusCode)
+	}
+	var info struct {
+		MediaSources []struct {
+			ID           string `json:"Id"`
+			MediaStreams []struct {
+				Index                int
+				Type                 string
+				IsExternal           bool
+				IsTextSubtitleStream bool
+			}
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return nil, err
+	}
+	msid := ""
+	for _, ms := range info.MediaSources {
+		for _, st := range ms.MediaStreams {
+			if st.Index == index && st.Type == "Subtitle" && !st.IsExternal {
+				if !st.IsTextSubtitleStream {
+					return nil, fmt.Errorf("字幕轨 #%d 是图形字幕，无法提取为文本", index)
+				}
+				msid = ms.ID
+			}
+		}
+		if msid != "" {
+			break
+		}
+	}
+	if msid == "" {
+		return nil, fmt.Errorf("媒体服务器未识别到内嵌字幕轨 #%d", index)
+	}
+	subURL := fmt.Sprintf("%s/%s/Videos/%s/%s/Subtitles/%d/Stream.srt", e.Host, e.prefix,
+		url.PathEscape(itemID), url.PathEscape(msid), index)
+	req, err = http.NewRequestWithContext(ctx, "GET", subURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Emby-Token", e.APIKey)
+	resp, err = (&http.Client{}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("字幕提取返回 %d", resp.StatusCode)
+	}
+	return readAllLimited(resp.Body)
 }

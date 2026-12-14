@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -109,7 +110,7 @@ func (p *PlexAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 		return nil, err
 	}
 
-	var results []MediaItem
+	var pending []pendingItem
 
 	for _, sec := range secData.MediaContainer.Directory {
 		if sec.Type != "movie" {
@@ -144,7 +145,7 @@ func (p *PlexAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 			for _, c := range item.Country {
 				mi.Countries = append(mi.Countries, c.Tag)
 			}
-			hasAudioMatch := false
+			hasAudioMatch, hasAudioLang, firstAudio := false, false, ""
 
 			for _, m := range item.Media {
 				if mi.Container == "" {
@@ -175,9 +176,15 @@ func (p *PlexAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 							Key:          s.Key,
 						})
 
-						if sType == "Audio" && lang.Matches(s.LanguageCode, targetAudioLang) && !hasAudioMatch {
-							hasAudioMatch = true
-							mi.TargetAudio = s.LanguageCode
+						if sType == "Audio" && knownLang(s.LanguageCode) {
+							hasAudioLang = true
+							if firstAudio == "" {
+								firstAudio = s.LanguageCode
+							}
+							if lang.Matches(s.LanguageCode, targetAudioLang) && !hasAudioMatch {
+								hasAudioMatch = true
+								mi.TargetAudio = s.LanguageCode
+							}
 						}
 						if sType == "Subtitle" && lang.IsBilingualName(s.DisplayTitle, nativeLang, targetAudioLang) {
 							mi.HasBilingual = true
@@ -186,23 +193,11 @@ func (p *PlexAdapter) ListMovies(targetAudioLang, nativeLang string) ([]MediaIte
 				}
 			}
 
-			if targetAudioLang != "" {
-				switch {
-				case hasAudioMatch:
-					mi.MatchedBy = "audio"
-				case lang.MatchesCountry(targetAudioLang, mi.Countries):
-					mi.MatchedBy = "country"
-					mi.TargetAudio = lang.Normalize(targetAudioLang)
-				default:
-					continue
-				}
-			}
-
-			results = append(results, mi)
+			pending = append(pending, pendingItem{mi, hasAudioMatch, hasAudioLang, firstAudio})
 		}
 	}
 
-	return results, nil
+	return finishItems(context.Background(), pending, targetAudioLang), nil
 }
 
 // FetchSubtitle only works for sidecar subtitles: Plex exposes them under the

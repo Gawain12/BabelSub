@@ -392,7 +392,7 @@ function fmtAgo(t) {
   return Math.floor(d / 86400) + ' 天前';
 }
 const fmtTime = t => { const d = new Date(t); return isNaN(d) ? '' : d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); };
-const baseName = p => String(p || '').split(/[\\/]/).pop();
+const baseName = p => String(p || '').replace(/\?.*$/, '').split(/[\\/]/).pop();
 const dirName = p => { const s = String(p || ''); const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\')); return i > 0 ? s.slice(0, i) : s; };
 const sepOf = p => String(p).includes('\\') && !String(p).includes('/') ? '\\' : '/';
 function cleanTitleFromFile(name) {
@@ -534,7 +534,7 @@ function renderLibrary(listOnly = false) {
     body = `<div class="mrow head"><div></div><div>影片</div><div class="c-year">年份</div><div class="c-audio">原声 / 字幕</div><div class="c-status">双语</div><div></div></div>` +
       pageItems.map(m => {
         const subs = (m.streams || []).filter(s => s.type === 'Subtitle').length;
-        const audio = m.target_audio ? `<span class="chip lang" title="${m.matched_by === 'country' ? '无音轨信息，按出品国家推断' : '音轨语言'}">${esc(normLang(m.target_audio) || m.target_audio)}${m.matched_by === 'country' ? '?' : ''}</span>` : '';
+        const audio = m.target_audio ? `<span class="chip lang" title="${inferredLangHint(m) || '音轨语言'}">${esc(normLang(m.target_audio) || m.target_audio)}${inferredLangHint(m) ? '?' : ''}</span>` : '';
         const status = m.has_bilingual ? `<span class="chip ok">${icon('check')}已就绪</span>` : `<span class="chip warn">待制备</span>`;
         return `<div class="mrow ${sel === m.id ? 'sel' : ''}" data-action="openMovie" data-id="${esc(m.id)}">
           ${posterHTML(m)}
@@ -579,7 +579,7 @@ function renderLibrary(listOnly = false) {
         ${S.lib.cachedAt ? `<span class="faint">· 列表更新于 ${fmtAgo(S.lib.cachedAt)}</span>` : ''}
         ${S.lib.loading ? `<span class="faint">· 正在读取媒体库…</span>` : ''}
         <span class="spacer"></span>
-        ${f.lang ? `<span class="faint hint-wide">未探测音轨的影片按出品国家推断语种（标记为 “?”）</span>` : ''}
+        ${f.lang ? `<span class="faint hint-wide">未探测音轨的影片按原标题、文件名或出品国家推断语种（标记为 “?”）</span>` : ''}
       </div>
     </div>
     <div class="card list" id="movieList">${listHTML}</div>`;
@@ -685,7 +685,7 @@ function pushProbeOptions(opts, probe, remote) {
   for (const t of probe.tracks || []) {
     if (t.type !== 'Subtitle') continue;
     opts.push({ key: 'trk:' + t.index, group: '内嵌字幕轨 (ffprobe)', lang: t.language, disabled: !t.text_base,
-      label: `#${t.index} ${t.title || langName(t.language)} · ${t.codec}${t.text_base ? '' : ' · 图形字幕不可用'}${remote ? ' · 需读取整个远程文件' : ''}`,
+      label: `#${t.index} ${t.title || langName(t.language)} · ${t.codec}${t.text_base ? '' : ' · 图形字幕不可用'}${remote ? ' · 远程文件，由媒体服务器提取' : ''}`,
       source: { kind: 'track', path: probe.path, track: t.index, label: `${baseName(probe.path)} #${t.index}` } });
   }
 }
@@ -752,7 +752,7 @@ function renderDrawer() {
           ${(m.countries || []).length ? `<span>· ${esc(m.countries.slice(0, 2).join(' / '))}</span>` : ''}
         </div>
         <div class="row-flex" style="margin-top:8px;flex-wrap:wrap">
-          ${target ? `<span class="chip accent">${langName(target)}${m.matched_by === 'country' ? '（推断）' : ''}</span>` : ''}
+          ${target ? `<span class="chip accent">${langName(target)}${inferredLangHint(m) ? '（推断）' : ''}</span>` : ''}
           ${m.has_bilingual ? `<span class="chip ok">${icon('check')}双语已就绪</span>` : '<span class="chip warn">待制备</span>'}
         </div>
       </div>
@@ -782,11 +782,14 @@ async function probeMovie() {
 }
 
 /* ================= online search (shared) ================= */
-const PROVIDERS = { assrt: 'ASSRT', opensubtitles: 'OpenSubtitles', subtitlecat: 'SubtitleCat' };
+// Items without audio stream info get their language inferred server-side.
+const INFER_HINTS = { title: '无音轨信息，按原标题推断', filename: '无音轨信息，按文件名推断', country: '无音轨信息，按出品国家推断' };
+function inferredLangHint(m) { return INFER_HINTS[m.matched_by] || ''; }
+const PROVIDERS = { assrt: 'ASSRT', subhd: 'SubHD', opensubtitles: 'OpenSubtitles', subtitlecat: 'SubtitleCat' };
 const provName = p => PROVIDERS[p] || p || '';
 function enabledProviders() {
   const p = S.config.providers || {};
-  return [p.enable_assrt && S.config.assrt_token_set && 'assrt', p.enable_opensubtitles && S.config.opensubtitles_key_set && 'opensubtitles', p.enable_subtitlecat && 'subtitlecat'].filter(Boolean);
+  return [p.enable_assrt && S.config.assrt_token_set && 'assrt', p.enable_subhd && 'subhd', p.enable_opensubtitles && S.config.opensubtitles_key_set && 'opensubtitles', p.enable_subtitlecat && 'subtitlecat'].filter(Boolean);
 }
 const fetchDownloadURL = r => '/api/fetch/download?url=' + encodeURIComponent(r.download_url) + '&name=' + encodeURIComponent(r.filename || 'subtitle');
 
@@ -818,9 +821,10 @@ function onlineHTML(ctx, defaultQuery, target, alts = []) {
           ${provs.length > 1 ? `<span class="chip prov" title="字幕来源">${esc(provName(r.provider))}</span>` : ''}
           <span class="chip lang">${esc(r.language)}</span>
           <span class="name truncate" title="${esc(r.filename + (r.info ? '\n' + r.info : ''))}">${esc(r.filename)}${r.info ? `<span class="meta truncate">${esc(r.info)}</span>` : ''}</span>
+          ${r.manual ? `<a class="btn sm" href="${esc(r.download_url)}" target="_blank" rel="noopener" title="该站下载需网页验证；下载后在「本地文件」中选用">去网页下载</a>` : `
           <button class="btn sm" data-action="useOnline" data-i="${o.results.indexOf(r)}" data-slot="primary" title="用作上方原语字幕">原语</button>
           <button class="btn sm" data-action="useOnline" data-i="${o.results.indexOf(r)}" data-slot="secondary" title="用作下方中文字幕">中文</button>
-          <a class="btn sm icon ghost" href="${esc(fetchDownloadURL(r))}" title="下载字幕文件">${icon('download')}</a>
+          <a class="btn sm icon ghost" href="${esc(fetchDownloadURL(r))}" title="下载字幕文件">${icon('download')}</a>`}
         </div>`).join('') || '<div class="faint">没有符合筛选的结果</div>'}</div>
       ${list.some(r => r.provider === 'subtitlecat') ? '<div class="faint" style="font-size:12px;margin-top:8px">SubtitleCat 的多语种字幕多为机器翻译，原语字幕请优先使用影片自带轨道。</div>' : ''}
       ${!enabledProviders().includes('assrt') ? `<div class="faint" style="font-size:12px;margin-top:4px">在 <a href="#" data-action="openSettings" data-tab="providers">设置 · 字幕源</a> 中填写 ASSRT token 可检索字幕组中文字幕。</div>` : ''}`;
@@ -842,7 +846,7 @@ async function searchOnline(ctx, query) {
   ctx.online = { query, loading: true, langFilter: ctx.online?.langFilter || '', provFilter: ctx.online?.provFilter || '' };
   rerender(ctx);
   try {
-    const data = await api('/api/fetch?query=' + encodeURIComponent(query));
+    const data = await api('/api/fetch?query=' + encodeURIComponent(query) + (ctx.id ? '&item=' + encodeURIComponent(ctx.id) : ''));
     ctx.online.results = data.sources || [];
     ctx.online.errors = data.errors || {};
     if (ctx.online.provFilter && !ctx.online.results.some(r => r.provider === ctx.online.provFilter)) ctx.online.provFilter = '';
@@ -899,7 +903,7 @@ function builderHTML(b, opts, env) {
   if (!env.canWrite && b.output === 'beside') b.output = 'download';
   if (env.canWrite && b.output === 'download' && !b.outputTouched) b.output = 'beside';
   const syncOpts = [
-    ['primary', '以原语字幕为基准', '用 ffsubsync 把中文字幕对齐到原语字幕（最常用）', false],
+    ['primary', '以原语字幕为基准', '用 ffsubsync 对齐两份字幕（最常用）；若一方是视频内嵌轨，则以内嵌轨为准', false],
     ['video', '以视频音轨为基准', hasVideo ? (env.videoRemote ? '两条字幕都对齐到视频声音；远程直链需要读取整个文件，较慢' : '两条字幕都对齐到视频声音，适合两条字幕都不同步的情况') : '需要可访问的视频文件', !hasVideo],
     ['none', '不对轴', '两条字幕已同步，例如来自同一个 MKV 的内嵌轨道', false],
   ];
@@ -919,9 +923,11 @@ function builderHTML(b, opts, env) {
     ${env.library && b.output === 'beside' ? `<label class="check"><input type="checkbox" data-bind="refresh" ${b.refresh ? 'checked' : ''}>完成后通知媒体库刷新该条目</label>` : ''}
     ${!S.status.tools.ffsubsync.ok && b.sync !== 'none' ? `<div class="note warn">${icon('alert')}<div>未检测到 ffsubsync，对轴会失败。运行 <span class="mono">scripts/install.sh</span> 安装，或在设置中指定路径；两条字幕已同步时可选「不对轴」。</div></div>` : ''}
     <div class="row-flex">
-      <button class="btn primary" data-action="submitJob" ${!p || !s || b.submitting || (job && ['queued', 'running'].includes(job.status)) ? 'disabled' : ''}>${icon('wand')}开始制作</button>
+      <button class="btn ${env.library ? '' : 'primary'}" data-action="submitJob" ${!p || !s || b.submitting || (job && ['queued', 'running'].includes(job.status)) ? 'disabled' : ''}>${icon('wand')}按所选来源制作</button>
+      ${env.library ? `<button class="btn primary" data-action="submitAuto" ${b.submitting || (job && ['queued', 'running'].includes(job.status)) ? 'disabled' : ''} title="自动挑选原语与中文字幕，对齐画面并核对配对率；不合格会换下一组或说明原因">${icon('wand')}一键自动制作</button>` : ''}
       ${p && s && p.key === s.key ? '<span class="faint" style="font-size:12px">上下选择了同一个来源</span>' : ''}
     </div>
+    ${env.library ? '<div class="faint" style="font-size:12px;margin-top:-4px">「一键自动制作」无需选择来源：优先用视频内字幕轨，其次在线字幕，校验语言、时长与配对率后才输出。</div>' : ''}
     ${job ? jobCardHTML(job) : ''}
   </div>`;
 }
@@ -935,7 +941,8 @@ function jobCardHTML(j) {
       ${['queued', 'running'].includes(j.status) ? `<button class="btn sm ghost danger" data-action="cancelJob" data-id="${esc(j.id)}">${icon('stop')}取消</button>` : ''}
       ${j.status === 'done' ? `<a class="btn sm" href="/api/jobs/${encodeURIComponent(j.id)}/download">${icon('download')}下载 ASS</a>` : ''}</div>
     <div class="bar ${cls}"><div style="width:${Math.max(4, Math.min(100, pct))}%"></div></div>
-    ${j.error ? `<div class="note err" style="margin:0">${icon('alert')}<div>${esc(j.error)}</div></div>` : ''}
+    ${j.error ? `<div class="note err" style="margin:0">${icon('alert')}<div>${esc(j.error)}${(j.report?.manual || []).length ? `<div style="margin-top:6px">可手动下载后用「上传」指定：${j.report.manual.map(x => { const u = x.split(' ')[0]; return `<div class="truncate"><a href="${esc(u)}" target="_blank" rel="noopener">${esc(x.slice(u.length + 1) || u)}</a></div>`; }).join('')}</div>` : ''}</div></div>` : ''}
+    ${j.status === 'done' && j.report ? `<div class="faint" style="font-size:12px">原语：${esc(j.report.primary)}<br>中文：${esc(j.report.secondary)}<br>配对率 ${Math.round(j.report.pair_rate * 100)}%，起点吻合 ${Math.round((j.report.start_match || 0) * 100)}%</div>` : ''}
     ${j.status === 'done' ? `<div class="note ok" style="margin:0">${icon('check')}<div>${j.temp_output ? `已生成 <span class="mono">${esc(baseName(j.output))}</span>，点「下载 ASS」保存后放到影片旁` : `已写入 <span class="mono">${esc(j.output)}</span>${j.refreshed ? '，已通知媒体库刷新' : ''}`}</div></div>` : ''}
     ${(j.logs || []).length ? `<details ${j.status === 'failed' ? 'open' : ''}><summary class="faint" style="font-size:12px;cursor:pointer">日志</summary><div class="logs">${esc(j.logs.join('\n'))}</div></details>` : ''}
   </div>`;
@@ -966,6 +973,25 @@ async function submitJob(ctx, overwrite = false) {
     if (e.status === 409) {
       b.submitting = false;
       if (await confirmDialog('目标文件已存在', `<div class="mono" style="word-break:break-all">${esc(e.data.exists)}</div><p class="muted">覆盖后原文件将被替换。</p>`, '覆盖')) return submitJob(ctx, true);
+      rerender(ctx); return;
+    }
+    toast(e.message, 'err', 6000);
+  }
+  b.submitting = false; rerender(ctx);
+}
+
+async function submitAuto(ctx, overwrite = false) {
+  const b = ctx.builder;
+  const m = ctx.detail?.item || ctx.movie;
+  b.submitting = true; rerender(ctx);
+  try {
+    b.job = await api('/api/auto', { json: { item_id: m.id, lang: currentTarget(), output: { mode: b.output === 'beside' ? 'beside' : 'download' }, refresh: b.refresh, overwrite } });
+    pollJob(ctx, b.job.id);
+    refreshJobs();
+  } catch (e) {
+    if (e.status === 409) {
+      b.submitting = false;
+      if (await confirmDialog('目标文件已存在', `<div class="mono" style="word-break:break-all">${esc(e.data.exists)}</div><p class="muted">覆盖后原文件将被替换。</p>`, '覆盖')) return submitAuto(ctx, true);
       rerender(ctx); return;
     }
     toast(e.message, 'err', 6000);
@@ -1261,6 +1287,7 @@ function renderSettings() {
     <div>
     ${row('enable_subtitlecat', 'SubtitleCat', '免 Key。多语种，但大多是机器翻译。')}
     ${row('enable_assrt', 'ASSRT 射手网', '字幕组中文字幕，适合作为下方中文字幕。需要免费 token：注册 <a href="https://assrt.net" target="_blank" rel="noopener">assrt.net</a> 后在用户面板查看。每分钟限 20 次请求。', secret('assrt_token', S.config.assrt_token_set, 'ASSRT API token'))}
+    ${row('enable_subhd', 'SubHD', '免 Key，中文字幕多。下载需在网页扫码验证，这里只列出搜索结果，点「去网页下载」手动获取。')}
     ${row('enable_opensubtitles', 'OpenSubtitles', '人工上传的原语字幕较多，适合作为上方原语字幕。需要在 <a href="https://www.opensubtitles.com/consumers" target="_blank" rel="noopener">opensubtitles.com/consumers</a> 创建 API key；匿名下载每天有次数限制。', secret('opensubtitles_key', S.config.opensubtitles_key_set, 'OpenSubtitles API key'))}
     </div>
     <span class="hint">token / key 只保存在本机配置文件中，不会返回给浏览器。启用但未填写 key 的字幕源不会参与检索。</span>`;
@@ -1396,6 +1423,7 @@ const actions = {
   applyManual: el => applyManual(ctxFor(el), el.dataset.slot),
   upload: el => { uploadCtx = ctxFor(el); uploadSlot = el.dataset.slot; $('#fileInput').value = ''; $('#fileInput').click(); },
   submitJob: el => submitJob(ctxFor(el)),
+  submitAuto: el => submitAuto(ctxFor(el)),
   cancelJob: async el => { try { await api('/api/jobs/' + encodeURIComponent(el.dataset.id) + '/cancel', { method: 'POST' }); refreshJobs(); } catch (e) { toast(e.message, 'err'); } },
   toggleJob: el => { const id = el.dataset.id; openJobs.has(id) ? openJobs.delete(id) : openJobs.add(id); renderJobs(); },
   openDir: el => { S.local.selected = null; openLocalPath(el.dataset.path); },

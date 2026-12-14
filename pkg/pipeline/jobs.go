@@ -37,9 +37,13 @@ type Job struct {
 	// is expected to download.
 	TempOutput bool      `json:"temp_output"`
 	CreatedAt  time.Time `json:"created_at"`
-	EndedAt    time.Time `json:"ended_at,omitempty"`
+	// Report holds the outcome of an automatic job (see package auto).
+	Report  any       `json:"report,omitempty"`
+	EndedAt time.Time `json:"ended_at,omitempty"`
 
 	cancel context.CancelFunc
+	// work, when set, replaces Run(Request) (e.g. automatic source selection).
+	work func(ctx context.Context, env Env, workDir string) (string, error)
 }
 
 // JobManager runs jobs one at a time: ffsubsync is CPU heavy and remote media
@@ -71,6 +75,15 @@ func (m *JobManager) Submit(title, itemID string, req Request) (*Job, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	return m.enqueue(title, itemID, req, nil)
+}
+
+// SubmitFunc queues a job whose work is done by fn instead of a fixed request.
+func (m *JobManager) SubmitFunc(title, itemID string, fn func(ctx context.Context, env Env, workDir string) (string, error)) (*Job, error) {
+	return m.enqueue(title, itemID, Request{}, fn)
+}
+
+func (m *JobManager) enqueue(title, itemID string, req Request, fn func(context.Context, Env, string) (string, error)) (*Job, error) {
 	m.mu.Lock()
 	m.seq++
 	job := &Job{
@@ -82,6 +95,7 @@ func (m *JobManager) Submit(title, itemID string, req Request) (*Job, error) {
 		Steps:     4,
 		CreatedAt: time.Now(),
 		Logs:      []string{},
+		work:      fn,
 	}
 	m.jobs[job.ID] = job
 	m.mu.Unlock()
@@ -128,7 +142,13 @@ func (m *JobManager) run(job *Job, env Env, onDone func(*Job)) {
 	}
 
 	dir := filepath.Join(m.workDir, job.ID)
-	out, err := Run(ctx, env, job.Request, dir)
+	var out string
+	var err error
+	if job.work != nil {
+		out, err = job.work(ctx, env, dir)
+	} else {
+		out, err = Run(ctx, env, job.Request, dir)
+	}
 	os.RemoveAll(dir)
 
 	m.update(job, func(j *Job) {

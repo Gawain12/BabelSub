@@ -90,18 +90,65 @@ go build -o bin/babelsub ./cmd/babelsub
 ./bin/babelsub scan --lang ja --missing-only
 ```
 
-### 3. 检索公开字幕
+### 3. 一键自动制作（推荐）
 ```bash
-./bin/babelsub fetch --query "Swing Girls"
+./bin/babelsub auto 无可奈何                 # 片名、"片名 年份" 或媒体库 ID，可一次给多个
+./bin/babelsub auto 109107 163023 --out-dir ./subs --report r.jsonl
+```
+不需要挑选字幕，流程如下：
+0. **确定原语**：视频有音轨语言标签时直接采用。没有标签时（如 .strm），先从原名、文件名和出品国推断，再用 Wikidata 记载的原始语言核对。整个片库只需批量查询一次，结果缓存在本机。多语种影片优先取出品国或原名对应的语言。媒体库列表、语种筛选和自动制作都用同一个判断。
+1. **收集候选**：视频内的文字字幕轨（原语 / 中文），加上各在线字幕源。机翻字幕（OpenSubtitles 标注的机翻、SubtitleCat 的非英语文件）一律不用。
+2. **逐个校验**：按内容识别语言（防止标错语言）、简繁和是否为 SDH；对照片长检查是否完整、是否来自加长版等其他剪辑。转换损坏的文件（正文混有时间码、起点被取整到整秒）也会排除。
+3. **对齐画面**：只要视频里有任何一条文字字幕轨，下载的字幕都先对齐到它，并核对能否对上，对不上说明版本不同。
+4. **合成与核对**：按质量从高到低组合，满足两项条件才输出：配对率 ≥ 90%，且「起点吻合」≥ 50%（两边句子的起点相差在 0.5 秒内，用来排除不是同一部片却碰巧重叠很多的字幕）。不合格就换下一组。服务器提取超时的字幕轨会记住 7 天，期间排到最后再试。
+5. 实在找不到时，**说明原因**（例如「找不到可用的韩语字幕」），并列出需要手动下载的页面（如 SubHD）。
+
+Web 控制台影片详情里的「一键自动制作」使用同一套逻辑。
+
+### 4. 检索公开字幕（手动挑选）
+```bash
+./bin/babelsub fetch --query "Swing Girls" --lang ja
 ```
 
-### 4. 查看视频内的轨道
+#### 字幕源与 API Key（每位用户自行免费申请）
+
+Key 只保存在你本机的 `~/.config/babelsub/config.yaml`（权限 0600），请勿与他人共用——额度按账号和 IP 计算。
+
+| 字幕源 | 是否需要 Key | 适合用途 | 申请方式 |
+|---|---|---|---|
+| **OpenSubtitles** | 需要（免费） | 人工上传的**原语字幕**最全（法/日/英…），适合作上层 | 注册 [opensubtitles.com](https://www.opensubtitles.com) → 右上角头像 → **API consumers** → **New consumer**，复制 API Key。[申请页](https://www.opensubtitles.com/consumers) |
+| **ASSRT 射手网** | 需要（免费） | 字幕组**中文字幕**，常含中外双语，适合作下层 | 注册 [assrt.net](https://assrt.net) → 用户面板中查看 API 密钥（Token）。[API 文档](https://assrt.net/api/doc)；每分钟 20 次请求 |
+| **SubHD** | 不需要 | 中文字幕最全（含大量新片、字幕组精校） | 只提供**搜索**：结果给出网页链接，下载需在网页上微信扫码验证，下载后用 `--in <文件>` 合成 |
+| **SubtitleCat** | 不需要 | 覆盖面广，作兜底 | 无需申请。注意：每部片只有一份原始上传，其余语种均为**机器翻译** |
+| 视频内嵌字幕轨 | 不需要 | 蓝光 Remux / WEB-DL 自带的文字字幕 | `babelsub probe` 查看，`merge --ref-track/--in-track` 使用（PGS 图片字幕不可用）。视频在网盘/STRM 上时由 Emby/Jellyfin 在服务器端提取，比本机拉取整个文件快得多 |
+
+填写方式（二选一）：
+
+- Web：`babelsub web` → 设置 → 字幕源，填写后保存即可关闭服务；
+- 直接编辑配置文件：
+
+```yaml
+providers:
+    enable_opensubtitles: true
+    opensubtitles_key: "你的 API Key"
+    enable_assrt: true
+    assrt_token: "你的 Token"
+    enable_subtitlecat: true
+```
+
+配置后 `fetch` 会按 ASSRT → SubHD → OpenSubtitles → SubtitleCat 的顺序列出结果。推荐组合：原语字幕找 OpenSubtitles 或视频内嵌轨，中文字幕找射手网 / SubHD，SubtitleCat 兜底。
+
+用 `--movie <片名>` 时会带上媒体库里的 TMDB/IMDb ID 精确检索，并自动过滤年份不符的结果（如重拍片的旧版本）；重名片可写成 `--movie "西线无战事 2022"`。
+
+> 字幕服务部分由 [assrt.net](https://assrt.net) 与 [OpenSubtitles](https://www.opensubtitles.com) 提供。
+
+### 5. 查看视频内的轨道
 ```bash
 # 列出音轨、字幕轨（标明能否提取）以及同目录同名外挂字幕；也支持 http 直链
 ./bin/babelsub probe ~/Movies/Swing.Girls.2004.mkv
 ```
 
-### 5. 对轴并合并双语字幕
+### 6. 对轴并合并双语字幕
 字幕来源可以是 `.srt / .ass / .ssa / .vtt` 文件、URL，或视频里的内嵌文本字幕轨：
 ```bash
 # 两个字幕文件：以原语字幕为基准对齐中文字幕
@@ -114,9 +161,9 @@ go build -o bin/babelsub ./cmd/babelsub
 ./bin/babelsub merge --media movie.mkv --ref ja.srt --in zh.srt --sync video
 ```
 
-### 6. Web 控制台
+### 7. Web 控制台
 ```bash
-./bin/babelsub --port 18980            # 仅本机使用可加 --listen 127.0.0.1
+./bin/babelsub web --port 18980        # 仅本机使用可加 --listen 127.0.0.1；Ctrl+C 停止
 ```
 浏览器打开 `http://localhost:18980`：
 - **媒体库**：按语种 / 状态 / 关键词筛选，分页浏览；点开影片可查看文件位置与轨道、用 ffprobe 读取直链轨道、检索在线字幕，并选择上下两条字幕来源制作双语字幕。
@@ -145,12 +192,13 @@ server:
 styling:
   play_res_x: 1920              # 1080p 画布宽度
   play_res_y: 1080              # 1080p 画布高度
-  font_name: Arial
-  primary_font_size: 44         # 上层主语言字号
-  secondary_font_size: 30       # 下层中文辅助字号
+  font_name: Arial              # 原语字体；保持 Arial 时按文字自动选（日文 Hiragino Sans / 韩文 Apple SD Gothic Neo）
+  # secondary_font_name: Hiragino Sans GB  # 中文字体，留空即此默认（PingFang SC 在 IINA/mpv 中无法被找到，会显示方框）
+  primary_font_size: 62         # 上层主语言字号 (1080p 画布)
+  secondary_font_size: 52       # 下层中文字号；汉字视觉偏大，约为主字号 0.85 倍最协调
   primary_color: "&H00FFFFFF"   # 白色
   secondary_color: "&H00D0FFFF" # 淡金/淡黄
-  margin_v: 35                  # 底部边距
+  margin_v: 40                  # 底部边距
 
 language:
   target_audio: ja              # 默认筛选的原声音轨

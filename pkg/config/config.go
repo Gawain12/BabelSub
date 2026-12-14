@@ -19,7 +19,8 @@ type ServerConfig struct {
 type StyleConfig struct {
 	PlayResX          int    `json:"play_res_x" yaml:"play_res_x"`
 	PlayResY          int    `json:"play_res_y" yaml:"play_res_y"`
-	FontName          string `json:"font_name" yaml:"font_name"`
+	FontName          string `json:"font_name" yaml:"font_name"`                                         // original-language line; "Arial"/empty = pick by script
+	SecondaryFontName string `json:"secondary_font_name,omitempty" yaml:"secondary_font_name,omitempty"` // Chinese line; empty = Hiragino Sans GB
 	PrimaryFontSize   int    `json:"primary_font_size" yaml:"primary_font_size"`
 	SecondaryFontSize int    `json:"secondary_font_size" yaml:"secondary_font_size"`
 	PrimaryColor      string `json:"primary_color" yaml:"primary_color"`
@@ -33,7 +34,7 @@ type ProviderConfig struct {
 	EnableSubtitleCat   bool   `json:"enable_subtitlecat" yaml:"enable_subtitlecat"`
 	EnableASSRT         bool   `json:"enable_assrt" yaml:"enable_assrt"`
 	ASSRTToken          string `json:"assrt_token" yaml:"assrt_token"`   // https://assrt.net user panel
-	EnableSubHD         bool   `json:"enable_subhd" yaml:"enable_subhd"` // reserved, not implemented
+	EnableSubHD         bool   `json:"enable_subhd" yaml:"enable_subhd"` // search-only: downloads need a WeChat code
 	EnableOpenSubtitles bool   `json:"enable_opensubtitles" yaml:"enable_opensubtitles"`
 	OpenSubtitlesKey    string `json:"opensubtitles_key" yaml:"opensubtitles_key"` // https://www.opensubtitles.com/consumers
 }
@@ -89,11 +90,11 @@ func DefaultConfig() *Config {
 		PlayResX:          1920,
 		PlayResY:          1080,
 		FontName:          "Arial",
-		PrimaryFontSize:   44,
-		SecondaryFontSize: 30,
+		PrimaryFontSize:   62,
+		SecondaryFontSize: 52,
 		PrimaryColor:      "&H00FFFFFF",
 		SecondaryColor:    "&H00D0FFFF",
-		MarginV:           35,
+		MarginV:           40,
 	}
 	cfg.Providers = ProviderConfig{
 		EnableSubtitleCat:   true,

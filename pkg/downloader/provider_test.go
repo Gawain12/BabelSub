@@ -177,3 +177,75 @@ func TestEnabledNeedsKeys(t *testing.T) {
 		t.Fatalf("enabled = %s", got)
 	}
 }
+
+func TestYearFits(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"All.Quiet.on.the.Western.Front.2022.1080p.BluRay", true},
+		{"西线无战事(1930版)", false},
+		{"All Quiet On The Western Front 1979 PROPER 720p", false},
+		{"Movie.2160p.WEB-DL.x265", true},        // no year: keep
+		{"Blade Runner 2049 (2021) 1080p", true}, // one year fits
+		{"Some.Film.2023.1080p", true},           // ±1 tolerance
+	}
+	for _, c := range cases {
+		if got := yearFits(c.text, 2022); got != c.want {
+			t.Errorf("yearFits(%q) = %v, want %v", c.text, got, c.want)
+		}
+	}
+}
+
+func TestReleaseTitle(t *testing.T) {
+	cases := map[string]string{
+		"/m/[邪恶不存在].Evil.Does.Not.Exist.2023.ITA.BluRay.1080p.x264.strm":  "Evil Does Not Exist",
+		"/m/昨日青春.Happyend.2024.1080p.Friday.WEB-DL.AAC.H264-HDSWEB.strm":  "Happyend",
+		"/m/Soudain.2026.FRENCH.1080p.WEB.H264-SUPPLY.strm":               "Soudain",
+		"/m/1st.Kiss.2025.1080p.BluRay.x265.10bit.DTS-WiKi.strm":          "1st Kiss",
+		"/m/在溪边 (2024) {tmdbid-1315057}.strm":                             "",
+		"/m/Movie.Without.Year.1080p.mkv":                                 "",
+		"/m/Le.rendez.vous.de.l.ete.2025.FRENCH.1080p.WEB.H264-TyHD.strm": "Le rendez vous de l ete",
+	}
+	for in, want := range cases {
+		if got := ReleaseTitle(in); got != want {
+			t.Errorf("ReleaseTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestQueryFor(t *testing.T) {
+	m := LibraryMovie("无可奈何", "어쩔수가없다", "/m/No.Other.Choice.2025.1080p.mkv", 2025, "1", "")
+	for _, c := range []struct{ prov, typed, want string }{
+		{ASSRT, "어쩔수가없다", "无可奈何"},
+		{SubHD, "无可奈何", "无可奈何"},
+		{SubtitleCat, "无可奈何", "No Other Choice"},
+		{OpenSubtitles, "无可奈何", "无可奈何"},
+		{ASSRT, "Decision to Leave", "Decision to Leave"}, // custom query wins
+	} {
+		if got := m.queryFor(c.prov, c.typed); got != c.want {
+			t.Errorf("queryFor(%s, %q) = %q, want %q", c.prov, c.typed, got, c.want)
+		}
+	}
+	short := LibraryMovie("初吻", "ファーストキス", "/m/x.strm", 2025, "", "")
+	if got := short.queryFor(ASSRT, "初吻"); got != "初吻 2025" {
+		t.Errorf("short title: %q", got)
+	}
+}
+
+func TestBestSubtitleFor(t *testing.T) {
+	names := []string{"简体中文-港三 Chs-R3港.srt", "繁体中文-港三 Cht-R3港.srt", "英文 Eng.srt", "简体中文-台三 Chs-R3TW.srt"}
+	if got := names[bestSubtitleFor(names, "en")]; got != "英文 Eng.srt" {
+		t.Errorf("en: %s", got)
+	}
+	if got := names[bestSubtitleFor(names, "zh")]; got == "英文 Eng.srt" || got == "繁体中文-港三 Cht-R3港.srt" {
+		t.Errorf("zh: %s", got)
+	}
+	if i := bestSubtitleFor(names, "ja"); i != -1 {
+		t.Errorf("ja should find nothing, got %s", names[i])
+	}
+	bi := []string{"Movie.chs&eng.srt", "Movie.chs.srt"}
+	if got := bi[bestSubtitleFor(bi, "en")]; got != "Movie.chs&eng.srt" {
+		t.Errorf("bilingual fallback: %s", got)
+	}
+}

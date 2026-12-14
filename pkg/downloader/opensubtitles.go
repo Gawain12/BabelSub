@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -81,7 +83,17 @@ func (p *Provider) osRequest(method, endpoint string, body any) (*http.Response,
 
 // osLanguages maps a language hint to OpenSubtitles' codes.
 func osLanguages(l string) string {
-	switch c := lang.Normalize(l); c {
+	if strings.Contains(l, ",") {
+		var out []string
+		for _, part := range strings.Split(l, ",") {
+			if c := osLanguages(part); c != "" {
+				out = append(out, strings.Split(c, ",")...)
+			}
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+	switch c := lang.Normalize(strings.TrimSpace(l)); c {
 	case "":
 		return ""
 	case "zh":
@@ -96,9 +108,21 @@ func osLanguages(l string) string {
 // SearchOpenSubtitles returns one result per subtitle file. langHint narrows
 // the search server-side when set.
 func (p *Provider) SearchOpenSubtitles(title, langHint string) ([]SubtitleSource, error) {
+	return p.searchOpenSubtitles(title, langHint, MovieIDs{})
+}
+
+func (p *Provider) searchOpenSubtitles(title, langHint string, ids MovieIDs) ([]SubtitleSource, error) {
 	// The API redirects requests whose parameters are not lower-case and sorted
 	// (url.Values.Encode sorts keys).
-	args := url.Values{"query": {strings.ToLower(strings.TrimSpace(title))}}
+	args := url.Values{}
+	switch {
+	case ids.TMDB != "":
+		args.Set("tmdb_id", ids.TMDB)
+	case ids.IMDB != "":
+		args.Set("imdb_id", strings.TrimLeft(strings.TrimPrefix(strings.ToLower(ids.IMDB), "tt"), "0"))
+	default:
+		args.Set("query", strings.ToLower(strings.TrimSpace(title)))
+	}
 	if l := osLanguages(langHint); l != "" {
 		args.Set("languages", l)
 	}
@@ -116,7 +140,7 @@ func (p *Provider) SearchOpenSubtitles(title, langHint string) ([]SubtitleSource
 		a := d.Attributes
 		var info []string
 		if a.FeatureDetails.Title != "" {
-			t := a.FeatureDetails.Title
+			t := html.UnescapeString(a.FeatureDetails.Title)
 			if a.FeatureDetails.Year > 0 {
 				t += fmt.Sprintf(" (%d)", a.FeatureDetails.Year)
 			}
@@ -130,9 +154,9 @@ func (p *Provider) SearchOpenSubtitles(title, langHint string) ([]SubtitleSource
 			info = append(info, "SDH")
 		}
 		for _, f := range a.Files {
-			name := f.FileName
+			name := html.UnescapeString(f.FileName)
 			if name == "" {
-				name = a.Release
+				name = html.UnescapeString(a.Release)
 			}
 			out = append(out, SubtitleSource{
 				Provider:    OpenSubtitles,

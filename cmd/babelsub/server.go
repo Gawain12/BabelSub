@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Gawain12/BabelSub/pkg/auto"
 	"io"
 	"mime"
 	"net/http"
@@ -73,6 +75,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/jobs", s.handleJobs)
 	mux.HandleFunc("POST /api/jobs", s.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleJob)
+	mux.HandleFunc("POST /api/auto", s.handleAuto)
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.handleCancelJob)
 	mux.HandleFunc("GET /api/jobs/{id}/download", s.handleJobDownload)
 	mux.HandleFunc("GET /{$}", s.handleUI)
@@ -334,7 +337,12 @@ type localInfo struct {
 }
 
 func (s *Server) resolveLocal(it adapter.MediaItem) localInfo {
-	cfg := s.config()
+	return resolveItemLocal(s.config(), it)
+}
+
+// resolveItemLocal works out where an item's video and its bilingual output
+// live on this machine (path mapping, .strm targets, direct URLs).
+func resolveItemLocal(cfg *config.Config, it adapter.MediaItem) localInfo {
 	li := localInfo{LocalPath: cfg.MapPath(it.Path)}
 	li.Mapped = li.LocalPath != it.Path
 	li.IsStrm = strings.EqualFold(filepath.Ext(it.Path), ".strm")
@@ -414,7 +422,13 @@ func (s *Server) handleFetch(w http.ResponseWriter, r *http.Request) {
 	}
 	l := r.URL.Query().Get("lang")
 	p := downloader.NewProviderWithConfig(s.config().Providers)
-	sources, errs := p.Search(query, l)
+	var ids downloader.MovieIDs
+	if id := r.URL.Query().Get("item"); id != "" {
+		if it, ok := s.lookupItem(id); ok {
+			ids = downloader.LibraryMovie(it.Name, it.OriginalTitle, it.Path, it.Year, it.TMDB, it.IMDB)
+		}
+	}
+	sources, errs := p.SearchMovie(query, l, ids)
 	if l != "" {
 		filtered := sources[:0]
 		for _, src := range sources {
@@ -623,11 +637,26 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "无效请求: %v", err)
 		return
 	}
+	// Embedded tracks of a library item can be extracted by the media server.
+	for _, src := range []*pipeline.Source{&in.Primary, &in.Secondary} {
+		if src.Kind == pipeline.KindTrack && src.ItemID == "" {
+			src.ItemID = in.ItemID
+		}
+	}
 	req := pipeline.Request{Primary: in.Primary, Secondary: in.Secondary, SyncMode: in.SyncMode, VideoPath: in.VideoPath}
 
 	switch in.Output.Mode {
 	case "download":
-		req.OutPath = filepath.Join(s.workDir, "outputs", fmt.Sprintf("%d", time.Now().UnixNano()), sanitize(in.Title)+suffix(s.config().Language.NativeSub, in.Lang))
+		// Name the file after the video so it is recognised as soon as it is
+		// dropped next to it on the server.
+		name := sanitize(in.Title) + suffix(s.config().Language.NativeSub, in.Lang)
+		if in.ItemID != "" {
+			if it, ok := s.lookupItem(in.ItemID); ok && it.Path != "" {
+				cfg := s.config()
+				name = filepath.Base(pipeline.OutputName(filepath.Base(it.Path), cfg.Language.NativeSub, lang.Normalize(in.Lang)))
+			}
+		}
+		req.OutPath = filepath.Join(s.workDir, "outputs", fmt.Sprintf("%d", time.Now().UnixNano()), name)
 	case "custom":
 		req.OutPath = in.Output.Path
 	default:
@@ -665,6 +694,80 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		itemForRefresh = in.ItemID
 	}
 	job, err := s.jobs.Submit(title, itemForRefresh, req)
+	if err != nil {
+		writeErr(w, 400, "%v", err)
+		return
+	}
+	if in.Output.Mode == "download" {
+		s.jobs.Annotate(job, func(j *pipeline.Job) { j.TempOutput = true })
+	}
+	writeJSON(w, 200, job)
+}
+
+type autoReq struct {
+	ItemID string `json:"item_id"`
+	Lang   string `json:"lang"`
+	Output struct {
+		Mode string `json:"mode"` // beside | download
+	} `json:"output"`
+	Overwrite bool `json:"overwrite"`
+	Refresh   bool `json:"refresh"`
+}
+
+// handleAuto queues a job that picks the subtitle sources by itself.
+func (s *Server) handleAuto(w http.ResponseWriter, r *http.Request) {
+	var in autoReq
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, 400, "无效请求: %v", err)
+		return
+	}
+	it, ok := s.lookupItem(in.ItemID)
+	if !ok {
+		writeErr(w, 404, "条目不在缓存中")
+		return
+	}
+	cfg := s.config()
+	// The drawer sends the language it shows; only a user's override counts
+	// as explicit, otherwise the guess is checked against Wikidata.
+	explicit := ""
+	if l := lang.Normalize(in.Lang); l != "" && l != lang.Normalize(it.TargetAudio) {
+		explicit = l
+	}
+	native, _ := auto.ResolveNative(r.Context(), it, explicit, nil)
+	var out string
+	if in.Output.Mode == "download" {
+		name := filepath.Base(pipeline.OutputName(filepath.Base(it.Path), cfg.Language.NativeSub, native))
+		out = filepath.Join(s.workDir, "outputs", fmt.Sprintf("%d", time.Now().UnixNano()), name)
+	} else {
+		li := s.resolveLocal(it)
+		if !li.CanWrite {
+			writeErr(w, 400, "影片目录在本机不可访问，请先在设置中配置路径映射，或选择「仅生成下载」")
+			return
+		}
+		out = pipeline.OutputName(li.LocalPath, cfg.Language.NativeSub, native)
+		if fileExists(out) && !in.Overwrite {
+			writeJSON(w, 409, map[string]any{"error": "目标文件已存在: " + out, "exists": out})
+			return
+		}
+	}
+	title := it.Name
+	if it.OriginalTitle != "" && it.OriginalTitle != it.Name {
+		title += " (" + it.OriginalTitle + ")"
+	}
+	refreshID := ""
+	if in.Refresh && in.Output.Mode != "download" {
+		refreshID = it.ID
+	}
+	search := downloader.NewProviderWithConfig(cfg.Providers)
+	var job *pipeline.Job
+	job, err := s.jobs.SubmitFunc(title, refreshID, func(ctx context.Context, env pipeline.Env, workDir string) (string, error) {
+		rep := auto.Run(ctx, env, it, auto.Options{Native: native, OutPath: out, Search: search}, workDir)
+		s.jobs.Annotate(job, func(j *pipeline.Job) { j.Report = rep })
+		if rep.Status != auto.StatusOK {
+			return "", fmt.Errorf("%s", rep.Reason)
+		}
+		return rep.Output, nil
+	})
 	if err != nil {
 		writeErr(w, 400, "%v", err)
 		return
@@ -721,6 +824,17 @@ func (s *Server) pipelineEnv() pipeline.Env {
 				}
 			}
 			return nil, fmt.Errorf("条目中没有字幕轨 #%d", idx)
+		},
+		ServerTrack: func(ctx context.Context, itemID string, track int) ([]byte, error) {
+			adp, err := s.adapter()
+			if err != nil {
+				return nil, err
+			}
+			tx, ok := adp.(adapter.TrackExtractor)
+			if !ok {
+				return nil, fmt.Errorf("该媒体服务器不支持服务端提取")
+			}
+			return tx.ExtractTrack(ctx, itemID, track)
 		},
 	}
 }
